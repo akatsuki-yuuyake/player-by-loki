@@ -438,6 +438,7 @@
 
   var prevController = 'full_start';
   var currentMovie = {};
+  var currentInfo = null;   // разобранная страница сайта (год, ориг. название) — для «Истории»
 
   function restoreController() {
     Lampa.Controller.toggle(prevController);
@@ -529,6 +530,37 @@
   }
 
   /**
+   * «История» Lampa: добавляем карточку, когда начали смотреть.
+   * С карточки Lampa — она сама; из «Loki поиск» — ищем карточку в TMDB по названию и году.
+   */
+  var tmdbCardCache = {};
+  function addHistory() {
+    var movie = currentMovie || {};
+    var add = function (card) {
+      try { if (card && card.id) Lampa.Favorite.add('history', card, 100); } catch (e) { log('history error', e); }
+    };
+    if (movie.id) return add(movie);
+    var info = currentInfo;
+    var query = (info && info.origTitle) || movie.original_title || movie.title;
+    if (!info || !query || !Lampa.TMDB || !Lampa.TMDB.api || !Lampa.TMDB.key) return;
+    var type = info.series ? 'tv' : 'movie';
+    var key = type + '|' + query + '|' + (info.year || '');
+    if (tmdbCardCache[key]) return add(tmdbCardCache[key]);
+    var url = Lampa.TMDB.api('search/' + type + '?api_key=' + Lampa.TMDB.key() +
+      '&language=' + (Lampa.Storage.get('language') || 'ru') + '&query=' + encodeURIComponent(query) +
+      (info.year ? (info.series ? '&first_air_date_year=' : '&year=') + info.year : ''));
+    try {
+      new Lampa.Reguest().silent(url, function (json) {
+        var r = json && json.results && json.results[0];
+        if (!r) return;
+        r.source = 'tmdb';
+        tmdbCardCache[key] = r;
+        add(r);
+      }, function () {});
+    } catch (e) { log('history tmdb error', e); }
+  }
+
+  /**
    * Запуск плеера. extra.season/episode — для сериала,
    * extra.onStart(video) — вызывается сразу после старта (для подгрузки следующих серий).
    */
@@ -547,6 +579,7 @@
       playCtx = extra.ctx || null;   // до play(): кнопки панели читают его в обработчике 'start'
       Lampa.Player.play(video);
       Lampa.Player.playlist([video]);
+      addHistory();
       if (extra.onStart) extra.onStart(video);
     };
 
@@ -1273,6 +1306,7 @@
         var info = parseMoviePage(html);
         if (!info) return onError('не удалось разобрать страницу');
         st.info = info;
+        currentInfo = info;
         if (object.sitePage && info.origTitle && !movie.original_title) movie.original_title = info.origTitle;
         st.translator = rememberedTranslator(info) || findTranslator(info, info.defaultTranslator) || info.translators[0];
         if (info.series) loadEpisodes();
