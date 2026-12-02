@@ -1810,6 +1810,56 @@
     item.find('.settings-param__value').text('••••••••');
   }
 
+  // ---------- «Что нового» ----------
+
+  /**
+   * Список изменений, новые — сверху. При выпуске: добавить запись с новым номером версии.
+   * После обновления окно показывается один раз; при первой установке (зеркало ещё не указано) — нет.
+   */
+  var CHANGELOG = [
+    { version: '1.1', items: [
+      'На «Главной» в самом верху — строка «Loki · Новинки» с новинками сайта',
+      'Фильмы и сериалы, запущенные через Loki, попадают в «Историю» Lampa',
+      'Это окно: теперь после обновлений будет видно, что добавилось'
+    ] }
+  ];
+  var VERSION = CHANGELOG[0].version;
+
+  function showChangelog(entries) {
+    if (!Lampa.Modal || !Lampa.Modal.open) return;
+    var html = $('<div class="loki-news"></div>');
+    entries.forEach(function (e) {
+      html.append($('<div class="loki-news__ver"></div>').text('Версия ' + e.version));
+      var ul = $('<ul class="loki-news__list"></div>');
+      e.items.forEach(function (t) { ul.append($('<li></li>').text(t)); });
+      html.append(ul);
+    });
+    var prev = '';
+    try { prev = Lampa.Controller.enabled().name; } catch (e) {}
+    var close = function () {
+      Lampa.Modal.close();
+      try { Lampa.Controller.toggle(prev || 'content'); } catch (e) {}
+    };
+    var ok = $('<div class="selector loki-news__ok">Понятно</div>');
+    ok.on('hover:enter', close);
+    html.append(ok);
+    $('head').append('<style>.loki-news{line-height:1.5}.loki-news__ver{font-weight:600;margin:.6em 0 .3em}' +
+      '.loki-news__list{margin:0 0 .8em;padding-left:1.3em}.loki-news__list li{margin:.25em 0}' +
+      '.loki-news__ok{display:inline-block;margin-top:.6em;padding:.5em 1.5em;border-radius:.4em;background:rgba(255,255,255,.1)}' +
+      '.loki-news__ok.focus{background:#fff;color:#000}</style>');
+    Lampa.Modal.open({ title: 'Loki обновился', html: html, size: 'medium', onBack: close });
+  }
+
+  function checkUpdate() {
+    var seen = cfg('seen_version');
+    if (seen === VERSION) return;
+    Lampa.Storage.set(PREFIX + 'seen_version', VERSION);
+    if (!seen && !host()) return;   // свежая установка — новости ни к чему
+    var fresh = [];
+    for (var i = 0; i < CHANGELOG.length && CHANGELOG[i].version !== seen; i++) fresh.push(CHANGELOG[i]);
+    if (fresh.length) showChangelog(fresh);
+  }
+
   function addSettings() {
     Lampa.SettingsApi.addComponent({ component: 'player_by_loki', name: 'Loki', icon: ICON });
 
@@ -1850,6 +1900,12 @@
       component: 'player_by_loki',
       param: { name: PREFIX + 'prefer_hls', type: 'trigger', default: false },
       field: { name: 'Предпочитать HLS (m3u8)', description: 'По умолчанию берётся mp4' }
+    });
+    Lampa.SettingsApi.addParam({
+      component: 'player_by_loki',
+      param: { name: PREFIX + 'news', type: 'button' },
+      field: { name: 'Что нового', description: 'Версия ' + VERSION + ' — список изменений' },
+      onChange: function () { showChangelog(CHANGELOG.slice(0, 3)); }
     });
   }
 
@@ -1901,7 +1957,9 @@
     addRestartButton();
     // другие плагины могут перестраивать шапку позже — проверим ещё раз
     setTimeout(addRestartButton, 3000);
-    log('loaded');
+    // после загрузки «Главной», чтобы окно не перекрыли
+    setTimeout(function () { try { checkUpdate(); } catch (e) { log('changelog error', e); } }, 4000);
+    log('loaded ' + VERSION);
   }
 
   if (window.appready) init();
