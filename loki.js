@@ -1450,7 +1450,6 @@
       buttons.push(btn('Качество: ' + (QUALITY_SHORT[String(cfg('quality', 'max') || 'max')] || 'Макс.'), function () {
         pickQuality(redrawFn);
       }));
-      if (st.results.length > 1) buttons.push(btn('Другой результат', drawResults));
       buttons.push(btn('💬 Отзывы', function () { openReviews(st.info.id, title || (st.page && st.page.title), st.page && st.page.url); }));
       return row(buttons);
     }
