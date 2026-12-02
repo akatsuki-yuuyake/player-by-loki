@@ -529,35 +529,38 @@
     }
   }
 
+  var tmdbCardCache = {};
+  /** карточка TMDB по разобранной странице сайта (ориг. название + год); cb(card|null) */
+  function findTmdbCard(info, fallbackTitle, cb) {
+    var query = (info && info.origTitle) || fallbackTitle;
+    if (!info || !query || !Lampa.TMDB || !Lampa.TMDB.api || !Lampa.TMDB.key) return cb(null);
+    var type = info.series ? 'tv' : 'movie';
+    var key = type + '|' + query + '|' + (info.year || '');
+    if (tmdbCardCache.hasOwnProperty(key)) return cb(tmdbCardCache[key]);
+    var url = Lampa.TMDB.api('search/' + type + '?api_key=' + Lampa.TMDB.key() +
+      '&language=' + (Lampa.Storage.get('language') || 'ru') + '&query=' + encodeURIComponent(query) +
+      (info.year ? (info.series ? '&first_air_date_year=' : '&year=') + info.year : ''));
+    try {
+      new Lampa.Reguest().silent(url, function (json) {
+        var r = (json && json.results && json.results[0]) || null;
+        if (r) r.source = 'tmdb';
+        tmdbCardCache[key] = r;
+        cb(r);
+      }, function () { cb(null); });
+    } catch (e) { log('tmdb search error', e); cb(null); }
+  }
+
   /**
    * «История» Lampa: добавляем карточку, когда начали смотреть.
    * С карточки Lampa — она сама; из «Loki поиск» — ищем карточку в TMDB по названию и году.
    */
-  var tmdbCardCache = {};
   function addHistory() {
     var movie = currentMovie || {};
     var add = function (card) {
       try { if (card && card.id) Lampa.Favorite.add('history', card, 100); } catch (e) { log('history error', e); }
     };
     if (movie.id) return add(movie);
-    var info = currentInfo;
-    var query = (info && info.origTitle) || movie.original_title || movie.title;
-    if (!info || !query || !Lampa.TMDB || !Lampa.TMDB.api || !Lampa.TMDB.key) return;
-    var type = info.series ? 'tv' : 'movie';
-    var key = type + '|' + query + '|' + (info.year || '');
-    if (tmdbCardCache[key]) return add(tmdbCardCache[key]);
-    var url = Lampa.TMDB.api('search/' + type + '?api_key=' + Lampa.TMDB.key() +
-      '&language=' + (Lampa.Storage.get('language') || 'ru') + '&query=' + encodeURIComponent(query) +
-      (info.year ? (info.series ? '&first_air_date_year=' : '&year=') + info.year : ''));
-    try {
-      new Lampa.Reguest().silent(url, function (json) {
-        var r = json && json.results && json.results[0];
-        if (!r) return;
-        r.source = 'tmdb';
-        tmdbCardCache[key] = r;
-        add(r);
-      }, function () {});
-    } catch (e) { log('history tmdb error', e); }
+    findTmdbCard(currentInfo, movie.original_title || movie.title, add);
   }
 
   /**
@@ -1322,8 +1325,24 @@
         currentInfo = info;
         if (object.sitePage && info.origTitle && !movie.original_title) movie.original_title = info.origTitle;
         st.translator = rememberedTranslator(info) || findTranslator(info, info.defaultTranslator) || info.translators[0];
-        if (info.series) loadEpisodes();
-        else drawMovie();
+        var draw = function () {
+          if (st.page !== page) return;
+          if (info.series) loadEpisodes();
+          else drawMovie();
+        };
+        if (!object.sitePage || movie.id) return draw();
+        // пришли из поиска/новинок: подтягиваем карточку TMDB (постер, фон, кадры и названия серий),
+        // чтобы экран выглядел так же, как при открытии с карточки Lampa; ждём не дольше 4 с
+        var done = false;
+        var finish = function (card) {
+          if (done) return;
+          done = true;
+          // только недостающие поля: названия и original_title с сайта остаются — от них зависят отметки просмотра
+          if (card) for (var k in card) if (card.hasOwnProperty(k) && movie[k] === undefined) movie[k] = card[k];
+          draw();
+        };
+        setTimeout(function () { finish(null); }, 4000);
+        findTmdbCard(info, movie.original_title || movie.title, finish);
       }, onError);
     };
 
