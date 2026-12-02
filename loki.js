@@ -1168,10 +1168,23 @@
     function focusable(el, onEnter) {
       el.on('hover:focus', function () {
         last = el[0];
-        scroll.update(el, true);
+        scrollTo(el);
       });
       el.on('hover:enter', onEnter);
       return el;
+    }
+
+    /**
+     * Пока элемент помещается на первый экран — держим экран наверху, чтобы шапка (постер, кнопки) была видна;
+     * дальше — обычная прокрутка с элементом по центру. Так экран выглядит одинаково, куда бы ни встал фокус.
+     */
+    function scrollTo(el) {
+      try {
+        var view = scroll.render(true) || scroll.render()[0];
+        var bottom = el[0].getBoundingClientRect().bottom - body[0].getBoundingClientRect().top;
+        if (bottom + 40 <= view.offsetHeight) return scroll.update(body, false);
+      } catch (e) {}
+      scroll.update(el, true);
     }
 
     function redraw(blocks, focusEl) {
