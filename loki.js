@@ -306,7 +306,7 @@
     for (var i = 1; i < parts.length; i++) {
       var p = parts[i];
       var url = /data-url="([^"]+)"/.exec(p);
-      var link = /<div class="b-content__inline_item-link">\s*<a href="([^"]+)">([\s\S]*?)<\/a>\s*<div>([\s\S]*?)<\/div>/.exec(p);
+      var link = /<div class="b-content__inline_item-link">\s*<a href="([^"]+)">([\s\S]*?)<\/a>\s*<div[^>]*>([\s\S]*?)<\/div>/.exec(p);
       if (!url && !link) continue;
       var type = /<i class="entity">([^<]*)<\/i>/.exec(p);
       var img = /<img src="([^"]+)"/.exec(p);
@@ -1720,6 +1720,55 @@
     }
   };
 
+  /**
+   * Строка «Loki · Новинки» в самом верху «Главной» Lampa — та же карусель новинок, что на главной сайта.
+   * Нужна Lampa с ContentRows; на старых версиях строки просто не будет.
+   */
+  var newestCache = { time: 0, items: [] };
+  function loadNewest(onOk, onErr) {
+    if (newestCache.items.length && Date.now() - newestCache.time < 30 * 60 * 1000) return onOk(newestCache.items);
+    getPage('/', function (html) {
+      var start = html.indexOf('id="newest-slider-content"');
+      if (start < 0) return onErr('нет карусели новинок');
+      var end = html.indexOf('b-content__main_filters', start);
+      var items = parseFullSearch(html.slice(start, end > start ? end : undefined)).items;
+      if (items.length) newestCache = { time: Date.now(), items: items };
+      onOk(items);
+    }, onErr);
+  }
+
+  function addMainRow() {
+    if (!Lampa.ContentRows || !Lampa.ContentRows.add) return log('ContentRows нет — строка на главной недоступна');
+    Lampa.ContentRows.add({
+      name: 'player_by_loki_newest',
+      title: 'Loki · Новинки',
+      index: 0,
+      screen: ['main'],
+      call: function () {
+        if (!host()) return;
+        return function (call) {
+          loadNewest(function (items) {
+            if (!items.length) return call();
+            call({
+              title: 'Loki · Новинки',
+              results: items.map(function (r, i) {
+                var year = (/^(\d{4})/.exec(r.info || '') || [])[1] || '';
+                return {
+                  id: 'loki_new_' + i + '_' + r.url.length, title: r.title, original_title: '',
+                  poster: r.poster, img: r.poster, release_date: year, loki: r,
+                  params: { emit: { onlyEnter: function () { openSitePage(r); } } }
+                };
+              })
+            });
+          }, function (err) {
+            log('newest error', err);
+            call();
+          });
+        };
+      }
+    });
+  }
+
   function openSearch() {
     if (Lampa.Search && Lampa.Search.open) {
       try { return Lampa.Search.open({ sources: [LOKI_SOURCE] }); } catch (e) { log('native search error', e); }
@@ -1835,6 +1884,7 @@
     addMenuItem();
     // вкладка «Loki» и в обычном поиске Lampa (лупа в шапке); ищет, только когда вкладка открыта (lazy)
     try { if (Lampa.Search && Lampa.Search.addSource) Lampa.Search.addSource(LOKI_SOURCE); } catch (e) { log('addSource error', e); }
+    try { addMainRow(); } catch (e) { log('main row error', e); }
     try {
       Lampa.Player.listener.follow('start', onPlayerStart);
       Lampa.Player.listener.follow('start', addPlayerBackButton);
