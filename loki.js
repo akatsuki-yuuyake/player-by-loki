@@ -417,7 +417,77 @@
       });
     }
     parseDetails(html, info);
+    info.schedule = parseSchedule(html);
+    info.franchise = parseFranchise(html);
     return info;
+  }
+
+  /** график выхода серий: [{ title: '8 сезон', rows: [{ ep, name, orig, date, status, current }] }], новые сверху */
+  function parseSchedule(html) {
+    var out = [];
+    var blocks = String(html).split('<div class="b-post__schedule_block">');
+    for (var i = 1; i < blocks.length; i++) {
+      var b = blocks[i];
+      var end = b.indexOf('</table>');
+      if (end > 0) b = b.slice(0, end);
+      var t = /<div class="title">([\s\S]*?)<\/div>/.exec(b);
+      var title = t ? unescapeHtml(t[1]) : '';
+      var sm = /(\d+)\s+сезона\s*$/.exec(title);
+      if (sm) title = sm[1] + ' сезон';
+      var rows = [];
+      var re = /<tr([^>]*)>([\s\S]*?)<\/tr>/g, m;
+      while ((m = re.exec(b))) {
+        var r = m[2];
+        var ep = /<td class="td-1"[^>]*>([\s\S]*?)<\/td>/.exec(r);
+        if (!ep) continue;
+        var name = /<td class="td-2">\s*<b>([\s\S]*?)<\/b>/.exec(r);
+        var orig = /<td class="td-2">[\s\S]*?<span>([\s\S]*?)<\/span>/.exec(r);
+        var date = /<td class="td-4">([\s\S]*?)<\/td>/.exec(r);
+        var st5 = /<td class="td-5">([\s\S]*?)<\/td>/.exec(r);
+        rows.push({
+          ep: unescapeHtml(ep[1]),
+          name: name ? unescapeHtml(name[1]) : '',
+          orig: orig ? unescapeHtml(orig[1]) : '',
+          date: date ? unescapeHtml(date[1]) : '',
+          status: st5 ? (/exists-episode/.test(st5[1]) ? '✓ на сайте' : unescapeHtml(st5[1])) : '',
+          current: /current-episode/.test(m[1])
+        });
+      }
+      if (rows.length) out.push({ title: title, rows: rows });
+    }
+    return out;
+  }
+
+  /** фильмы/сериалы той же вселенной: { title, items: [{ num, title, year, rating, url, current }] } или null */
+  function parseFranchise(html) {
+    html = String(html);
+    var start = html.indexOf('<div class="b-post__partcontent">');
+    if (start < 0) return null;
+    var head = /class="b-post__franchise_link_title"[^>]*>([\s\S]*?)<\/a>/.exec(html);
+    var part = html.slice(start);
+    var stop = part.indexOf('b-sidetitle');
+    if (stop > 0) part = part.slice(0, stop);
+    var items = [];
+    var chunks = part.split('<div class="b-post__partcontent_item');
+    for (var i = 1; i < chunks.length; i++) {
+      var c = chunks[i];
+      var url = /data-url="([^"]+)"/.exec(c);
+      var num = /<div class="td num">([\s\S]*?)<\/div>/.exec(c);
+      var title = /<div class="td title">([\s\S]*?)<\/div>/.exec(c);
+      var year = /<div class="td year">([\s\S]*?)<\/div>/.exec(c);
+      var rating = /<div class="td rating">([\s\S]*?)<\/div>/.exec(c);
+      if (!title) continue;
+      items.push({
+        num: num ? unescapeHtml(num[1]) : '',
+        title: unescapeHtml(title[1]),
+        year: year ? unescapeHtml(year[1]).replace(/\s*год$/, '') : '',
+        rating: rating ? unescapeHtml(rating[1]) : '',
+        url: url ? url[1] : '',
+        current: /^\s*current/.test(c) || !url
+      });
+    }
+    if (items.length < 2) return null;
+    return { title: head ? unescapeHtml(head[1]) : 'Вселенная', items: items };
   }
 
   /** постер, описание, рейтинги и строки таблицы «Дата выхода/Страна/Жанр/Время» — для шапки экрана */
@@ -1055,6 +1125,11 @@
     '.loki-item--primary .loki-item__bar{background:rgba(0,0,0,.15)}' +
     '.loki-item--primary .loki-item__bar>div{background:#000}' +
     '.loki-item__poster{width:2.8em;height:4.2em;object-fit:cover;border-radius:.4em;margin-right:1em;flex-shrink:0;background:rgba(255,255,255,.08)}' +
+    // график серий / вселенная
+    '.loki-list__season{font-size:1.3em;font-weight:700;margin:1.2em 0 .5em}' +
+    '.loki-item--soon .loki-item__num{background:rgba(255,255,255,.25)}' +
+    '.loki-item--soon .loki-item__meta{opacity:.9}' +
+    '.loki-item--current{border:.12em solid ' + ACCENT + '}' +
     // отзывы
     '.loki-reviews{max-width:60em}' +
     '.loki-review{padding:1em 1.3em;margin:0 0 .8em;border-radius:.8em;background:rgba(255,255,255,.06)}' +
@@ -1450,6 +1525,14 @@
       buttons.push(btn('Качество: ' + (QUALITY_SHORT[String(cfg('quality', 'max') || 'max')] || 'Макс.'), function () {
         pickQuality(redrawFn);
       }));
+      var name = title || (st.page && st.page.title);
+      if (st.info.schedule && st.info.schedule.length) buttons.push(btn('📅 График серий', function () {
+        openList('schedule', name, st.info.schedule);
+      }));
+      if (st.info.franchise) buttons.push(btn('🌌 Вселенная (' + st.info.franchise.items.length + ')', function () {
+        openList('franchise', name, st.info.franchise);
+      }));
+      // отзывы — всегда последней кнопкой
       buttons.push(btn('💬 Отзывы', function () { openReviews(st.info.id, title || (st.page && st.page.title), st.page && st.page.url); }));
       return row(buttons);
     }
@@ -1585,6 +1668,112 @@
       }, function (err) {
         loader(false);
         noty(err);
+      });
+    }
+  }
+
+  // ---------- график серий и вселенная (отдельный экран со списком) ----------
+
+  function openList(kind, movieTitle, data) {
+    Lampa.Activity.push({
+      url: '', title: kind === 'schedule' ? 'График серий' : 'Вселенная',
+      component: 'player_by_loki_list', kind: kind, movieTitle: movieTitle, data: data, page: 1
+    });
+  }
+
+  function LokiList(object) {
+    var scroll = new Lampa.Scroll({ mask: true, over: true });
+    var root = $('<div class="loki-screen-wrap"></div>');
+    var body = $('<div class="loki-screen"></div>');
+    var last = null;
+    var data = object.data;
+
+    this.create = function () {
+      injectCss();
+      scroll.minus();
+      root.append(scroll.render());
+      scroll.append(body);
+      if (object.kind === 'schedule') drawSchedule();
+      else drawFranchise();
+      return this.render();
+    };
+
+    this.render = function () { return root; };
+
+    this.start = function () {
+      try {
+        if (Lampa.Activity.active().activity !== this.activity) return;
+      } catch (e) {}
+      Lampa.Controller.add('content', {
+        toggle: function () {
+          Lampa.Controller.collectionSet(scroll.render());
+          Lampa.Controller.collectionFocus(last || false, scroll.render());
+        },
+        up: function () {
+          if (Navigator.canmove('up')) Navigator.move('up');
+          else Lampa.Controller.toggle('head');
+        },
+        down: function () { Navigator.move('down'); },
+        left: function () { Lampa.Controller.toggle('menu'); },
+        right: function () {},
+        back: function () { Lampa.Activity.backward(); }
+      });
+      Lampa.Controller.toggle('content');
+    };
+
+    this.pause = function () {};
+    this.stop = function () {};
+    this.destroy = function () {
+      try { scroll.destroy(); } catch (e) {}
+      root.remove();
+    };
+
+    function focusable(el, onEnter) {
+      el.on('hover:focus', function () { last = el[0]; scroll.update(el, true); });
+      if (onEnter) el.on('hover:enter', onEnter);
+      return el;
+    }
+
+    function header(text, sub) {
+      var h = $('<div></div>').append($('<div class="loki-screen__head"></div>').text(text));
+      if (sub) h.append($('<div class="loki-screen__sub"></div>').text(sub));
+      body.append(h);
+    }
+
+    function row(num, titleText, meta, cls, onEnter) {
+      var el = $('<div class="loki-item selector"><div class="loki-item__num"></div><div class="loki-item__body">' +
+        '<div class="loki-item__title"></div><div class="loki-item__meta"></div></div></div>');
+      el.find('.loki-item__num').text(num);
+      el.find('.loki-item__title').text(titleText);
+      el.find('.loki-item__meta').text(meta || '');
+      if (cls) el.addClass(cls);
+      return focusable(el, onEnter);
+    }
+
+    function drawSchedule() {
+      header('График серий: ' + (object.movieTitle || ''), 'Даты выхода на ТВ; на сайте серии появляются обычно в течение дня');
+      data.forEach(function (season) {
+        body.append($('<div class="loki-list__season"></div>').text(season.title));
+        season.rows.forEach(function (r) {
+          var m = /(\d+)\s*серия/.exec(r.ep);
+          var t = r.name + (r.orig && r.orig !== r.name ? ' / ' + r.orig : '');
+          var el = row(m ? m[1] : '•', t || r.ep, [r.ep, r.date, r.status].filter(Boolean).join(' · '),
+            r.status.indexOf('✓') === 0 ? 'loki-item--aired' : 'loki-item--soon');
+          body.append(el);
+          if (!last || r.current) last = el[0];
+        });
+      });
+    }
+
+    function drawFranchise() {
+      header(data.title, (object.movieTitle ? 'Сейчас открыто: ' + object.movieTitle : ''));
+      data.items.forEach(function (it) {
+        var meta = [it.year, it.rating && 'КП ' + it.rating, it.current ? 'вы здесь' : ''].filter(Boolean).join(' · ');
+        var el = row(it.num || '•', it.title, meta, it.current ? 'loki-item--current' : '', it.current || !it.url ? null : function () {
+          openSitePage({ url: it.url, title: it.title, info: it.year });
+        });
+        body.append(el);
+        if (!last || it.current) last = el[0];
       });
     }
   }
@@ -2190,6 +2379,7 @@
     Lampa.Component.add('player_by_loki_screen', LokiScreen);
     Lampa.Component.add('player_by_loki_search', LokiSearch);
     Lampa.Component.add('player_by_loki_reviews', LokiReviews);
+    Lampa.Component.add('player_by_loki_list', LokiList);
     addMenuItem();
     // вкладка «Loki» и в обычном поиске Lampa (лупа в шапке); ищет, только когда вкладка открыта (lazy)
     try { if (Lampa.Search && Lampa.Search.addSource) Lampa.Search.addSource(LOKI_SOURCE); } catch (e) { log('addSource error', e); }
