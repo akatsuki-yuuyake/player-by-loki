@@ -321,6 +321,54 @@
     return { items: out, hasNext: /<a [^>]*>\s*<span class="b-navigation__next/.test(html) };
   }
 
+  /** HTML текста отзыва → строки (по <br>), без тегов */
+  function commentText(html) {
+    return String(html || '').split(/<br\s*\/?>/i).map(unescapeHtml).filter(Boolean).join('\n');
+  }
+
+  /**
+   * Ответ /ajax/get_comments/: отзывы по порядку (ответы идут сразу за своим отзывом, indent — уровень вложенности).
+   * parts — куски текста: { text } или { spoiler } (спойлер скрыт, пока на него не нажмут).
+   */
+  function parseComments(json, page) {
+    var html = String((json && json.comments) || '');
+    var out = [];
+    var chunks = html.split('<li id="comments-tree-item-');
+    for (var i = 1; i < chunks.length; i++) {
+      var c = chunks[i];
+      var name = /<span class="name">([\s\S]*?)<\/span>/.exec(c);
+      var date = /<span class="date">([\s\S]*?)<\/span>/.exec(c);
+      var body = /<div class="text">([\s\S]*?)<div class="actions">/.exec(c);
+      var likes = /<span class="b-comment__likes_count"[^>]*>\(<i[^>]*>(-?\d+)<\/i>\)/.exec(c);
+      var indent = /data-indent="(\d+)"/.exec(c);
+      if (!body) continue;
+      var t = body[1].replace(/<div class="title_spoiler">[\s\S]*?<\/div>/g, '');
+      var parts = [];
+      var re = /<div[^>]*class="text_spoiler"[^>]*>([\s\S]*?)<\/div>/g;
+      var pos = 0, m;
+      while ((m = re.exec(t))) {
+        var before = commentText(t.slice(pos, m.index));
+        if (before) parts.push({ text: before });
+        var sp = commentText(m[1]);
+        if (sp) parts.push({ spoiler: sp });
+        pos = re.lastIndex;
+      }
+      var rest = commentText(t.slice(pos));
+      if (rest) parts.push({ text: rest });
+      if (!parts.length) continue;
+      out.push({
+        name: name ? unescapeHtml(name[1]) : '',
+        date: date ? unescapeHtml(date[1]).replace(/^оставлен\s+/, '') : '',
+        likes: likes ? parseInt(likes[1], 10) : 0,
+        indent: indent ? Math.min(parseInt(indent[1], 10), 4) : 0,
+        parts: parts
+      });
+    }
+    var nav = String((json && json.navigation) || '');
+    var hasNext = new RegExp('loadComments\\(\\s*\\d+\\s*,\\s*' + (page + 1) + '\\s*,').test(nav);
+    return { items: out, hasNext: hasNext };
+  }
+
   function parseMoviePage(html) {
     var info = { series: false };
     var m = /initCDNSeriesEvents\(\s*(\d+)\s*,\s*(\d+)/.exec(html);
@@ -1007,6 +1055,18 @@
     '.loki-item--primary .loki-item__bar{background:rgba(0,0,0,.15)}' +
     '.loki-item--primary .loki-item__bar>div{background:#000}' +
     '.loki-item__poster{width:2.8em;height:4.2em;object-fit:cover;border-radius:.4em;margin-right:1em;flex-shrink:0;background:rgba(255,255,255,.08)}' +
+    // отзывы
+    '.loki-reviews{max-width:60em}' +
+    '.loki-review{padding:1em 1.3em;margin:0 0 .8em;border-radius:.8em;background:rgba(255,255,255,.06)}' +
+    '.loki-review--reply{background:rgba(255,255,255,.035)}' +
+    '.loki-review.focus{background:rgba(255,255,255,.16);box-shadow:0 0 0 .15em #fff}' +
+    '.loki-review__info{font-size:.9em;margin-bottom:.4em}' +
+    '.loki-review__name{font-weight:700;margin-right:.8em}' +
+    '.loki-review__date{opacity:.55;margin-right:.8em}' +
+    '.loki-review__likes{opacity:.8}' +
+    '.loki-review__text{font-size:1.05em;line-height:1.45;white-space:pre-line}' +
+    '.loki-spoiler{padding:0 .4em;border-radius:.3em;background:rgba(255,255,255,.15);opacity:.8;font-style:italic}' +
+    '.loki-spoiler--open{background:none;opacity:1;font-style:normal;padding:0}' +
     // карточки серий
     '.loki-eps{display:flex;flex-wrap:wrap;margin:0 -.6em}' +
     '.loki-ep{width:17em;margin:0 .6em 1.5em;transition:transform .15s}' +
@@ -1391,6 +1451,7 @@
         pickQuality(redrawFn);
       }));
       if (st.results.length > 1) buttons.push(btn('Другой результат', drawResults));
+      buttons.push(btn('💬 Отзывы', function () { openReviews(st.info.id, title || (st.page && st.page.title), st.page && st.page.url); }));
       return row(buttons);
     }
 
@@ -1526,6 +1587,158 @@
         loader(false);
         noty(err);
       });
+    }
+  }
+
+  // ---------- отзывы с сайта (отдельный экран, только чтение) ----------
+
+  function openReviews(newsId, movieTitle, referer) {
+    Lampa.Activity.push({ url: '', title: 'Отзывы', component: 'player_by_loki_reviews', newsId: newsId, movieTitle: movieTitle, referer: referer, page: 1 });
+  }
+
+  function LokiReviews(object) {
+    var self = this;
+    var scroll = new Lampa.Scroll({ mask: true, over: true });
+    var root = $('<div class="loki-screen-wrap"></div>');
+    var body = $('<div class="loki-screen"></div>');
+    var list = $('<div class="loki-reviews"></div>');
+    var sub = $('<div class="loki-screen__sub"></div>');
+    var more = null;
+    var last = null;
+    var st = { page: 0, count: 0, hasNext: true, loading: false };
+
+    this.create = function () {
+      injectCss();
+      scroll.minus();
+      root.append(scroll.render());
+      scroll.append(body);
+      body.append($('<div></div>').append($('<div class="loki-screen__head"></div>').text('Отзывы: ' + (object.movieTitle || ''))).append(sub));
+      body.append(list);
+      sub.text('Загрузка…');
+      load();
+      return this.render();
+    };
+
+    this.render = function () { return root; };
+
+    this.start = function () {
+      try {
+        if (Lampa.Activity.active().activity !== this.activity) return;
+      } catch (e) {}
+      Lampa.Controller.add('content', {
+        toggle: function () {
+          Lampa.Controller.collectionSet(scroll.render());
+          Lampa.Controller.collectionFocus(last || false, scroll.render());
+        },
+        up: function () {
+          if (Navigator.canmove('up')) Navigator.move('up');
+          else Lampa.Controller.toggle('head');
+        },
+        down: function () { Navigator.move('down'); },
+        left: function () { Lampa.Controller.toggle('menu'); },
+        right: function () {},
+        back: function () { Lampa.Activity.backward(); }
+      });
+      Lampa.Controller.toggle('content');
+    };
+
+    this.pause = function () {};
+    this.stop = function () {};
+    this.destroy = function () {
+      try { scroll.destroy(); } catch (e) {}
+      root.remove();
+    };
+
+    function loader(on) { try { self.activity.loader(on); } catch (e) {} }
+
+    function toggle() {
+      try { self.activity.toggle(); } catch (e) { Lampa.Controller.toggle('content'); }
+    }
+
+    function focusable(el, onEnter) {
+      // длинный отзыв читаем с начала: прижимаем его к верху экрана, а не по центру
+      el.on('hover:focus', function () { last = el[0]; scroll.update(el, false); });
+      if (onEnter) el.on('hover:enter', onEnter);
+      return el;
+    }
+
+    function load() {
+      if (st.loading || !st.hasNext) return;
+      st.loading = true;
+      loader(true);
+      var page = st.page + 1;
+      request('/ajax/get_comments/?t=' + Date.now() + '&news_id=' + encodeURIComponent(object.newsId) +
+        '&cstart=' + page + '&type=0&comment_id=0&skin=hdrezka', null, object.referer ? (/^https?:\/\//.test(object.referer) ? object.referer : host() + object.referer) : null, function (text) {
+        st.loading = false;
+        loader(false);
+        var json = parseJson(text);
+        if (!json || typeof json.comments !== 'string') return fail('сайт вернул неожиданный ответ');
+        var res = parseComments(json, page);
+        st.page = page;
+        st.hasNext = res.hasNext && res.items.length > 0;
+        append(res.items);
+      }, function (err) {
+        st.loading = false;
+        loader(false);
+        fail(err);
+      });
+    }
+
+    function fail(err) {
+      sub.text('Ошибка: ' + err);
+      if (!list.children().length) {
+        var retry = focusable($('<div class="loki-btn selector">Повторить</div>'), function () {
+          retry.remove();
+          sub.text('Загрузка…');
+          load();
+        });
+        list.append(retry);
+        last = retry[0];
+      }
+      refocus();
+    }
+
+    function append(items) {
+      if (more) { more.remove(); more = null; }
+      var first = null;
+      items.forEach(function (c) {
+        var el = $('<div class="loki-review selector"><div class="loki-review__info"><span class="loki-review__name"></span>' +
+          '<span class="loki-review__date"></span><span class="loki-review__likes"></span></div><div class="loki-review__text"></div></div>');
+        if (c.indent) el.addClass('loki-review--reply').css('margin-left', (c.indent * 2.5) + 'em');
+        el.find('.loki-review__name').text(c.name || 'Гость');
+        el.find('.loki-review__date').text(c.date);
+        if (c.likes) el.find('.loki-review__likes').text('👍 ' + c.likes);
+        var text = el.find('.loki-review__text');
+        var spoilers = [];
+        c.parts.forEach(function (p) {
+          if (p.text) text.append($('<span></span>').text(p.text + ' '));
+          else {
+            var sp = $('<span class="loki-spoiler">спойлер — нажмите ОК</span>');
+            sp.data('text', p.spoiler);
+            spoilers.push(sp);
+            text.append(sp).append(' ');
+          }
+        });
+        focusable(el, spoilers.length ? function () {
+          spoilers.forEach(function (sp) { sp.text(sp.data('text') + ' ').addClass('loki-spoiler--open'); });
+        } : null);
+        list.append(el);
+        if (!first) first = el;
+      });
+      st.count += items.length;
+      sub.text(st.count ? 'Отзывов загружено: ' + st.count + (st.hasNext ? ' (есть ещё)' : '') : 'Отзывов пока нет');
+      if (st.hasNext) {
+        more = focusable($('<div class="loki-btn selector">Показать ещё</div>'), load);
+        list.append(more);
+      }
+      if (st.page > 1 && first) last = first[0];
+      else if (!last) last = (list.find('.selector')[0] || null);
+      refocus();
+    }
+
+    function refocus() {
+      try { Lampa.Layer.update(root[0]); } catch (e) {}
+      toggle();
     }
   }
 
@@ -1973,6 +2186,7 @@
     addSettings();
     Lampa.Component.add('player_by_loki_screen', LokiScreen);
     Lampa.Component.add('player_by_loki_search', LokiSearch);
+    Lampa.Component.add('player_by_loki_reviews', LokiReviews);
     addMenuItem();
     // вкладка «Loki» и в обычном поиске Lampa (лупа в шапке); ищет, только когда вкладка открыта (lazy)
     try { if (Lampa.Search && Lampa.Search.addSource) Lampa.Search.addSource(LOKI_SOURCE); } catch (e) { log('addSource error', e); }
